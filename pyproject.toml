@@ -7,10 +7,11 @@ name = "gitanalyzer"
 version = "0.1.0"
 description = "CLI tool for Git repository contribution insights, line churn, and code ownership analysis"
 readme = "README.md"
-requires-python = ">=3.8"
+requires-python = ">=3.9"
 dependencies = [
     "rich>=13.0.0",
-    "matplotlib>=3.7.0"
+    "matplotlib>=3.7.0",
+    "textual>=1.0.0"
 ]
 
 [project.scripts]

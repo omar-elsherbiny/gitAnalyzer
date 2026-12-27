@@ -663,7 +663,8 @@ def analyze_repository(
     allowed_extensions: Optional[Set[str]] = None,
     custom_ignore_patterns: Optional[List[str]] = None,
     respect_gitignore: bool = True,
-    blame_progress_callback: Optional[Callable[[int, int, str], None]] = None
+    blame_progress_callback: Optional[Callable[[int, int, str], None]] = None,
+    max_workers: int = 16
 ) -> RepoSummary:
     """Analyze repository and produce complete RepoSummary."""
     if not check_git_installed():
@@ -715,7 +716,8 @@ def analyze_repository(
             allowed_extensions=allowed_extensions,
             custom_ignore_patterns=custom_ignore_patterns,
             respect_gitignore=respect_gitignore,
-            progress_callback=blame_progress_callback
+            progress_callback=blame_progress_callback,
+            max_workers=max_workers
         )
 
         total_current_lines = sum(blame_counts.values())

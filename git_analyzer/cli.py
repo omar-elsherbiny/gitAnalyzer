@@ -119,8 +119,9 @@ def parse_args(args=None):
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 QUICK CHEATSHEET & COMMON EXAMPLES:
-  gitanalyzer                            Analyze current repo
-  gitanalyzer C:/path/to/my-repo          Analyze specific repository path
+  gitanalyzer                            Launch interactive full-screen TUI
+  gitanalyzer C:/path/to/my-repo         Open TUI for a specific repository
+  gitanalyzer --cli                      Print static Rich report to terminal
   gitanalyzer -p                         Pop up interactive GitHub-style activity graph
   gitanalyzer --save-plot chart.png      Export activity graph to PNG without opening window
   gitanalyzer -i "tests/*" "docs/*"      Ignore tests and documentation folders
@@ -134,8 +135,8 @@ QUICK CHEATSHEET & COMMON EXAMPLES:
     parser.add_argument(
         "repo_path",
         nargs="?",
-        default=".",
-        help="Path to Git repository directory (default: current directory '.')"
+        default=None,
+        help="Path to Git repository directory (omit in TUI for folder picker menu)"
     )
 
     group_repo = parser.add_argument_group("Repository & Revision Scope")
@@ -201,8 +202,8 @@ QUICK CHEATSHEET & COMMON EXAMPLES:
         "--top",
         type=int,
         metavar="N",
-        default=20,
-        help="Number of top contributors to show in table (default: 20, use 0 for all)"
+        default=None,
+        help="Number of top contributors to show (default: all in TUI, 20 in --cli; 0 for all)"
     )
     group_contrib.add_argument(
         "--by-email",
@@ -211,6 +212,16 @@ QUICK CHEATSHEET & COMMON EXAMPLES:
     )
 
     group_output = parser.add_argument_group("Output & Visualization")
+    group_output.add_argument(
+        "--tui",
+        action="store_true",
+        help="Force interactive full-screen TUI mode"
+    )
+    group_output.add_argument(
+        "--cli",
+        action="store_true",
+        help="Print static Rich CLI report instead of launching TUI"
+    )
     group_output.add_argument(
         "-p", "--plot",
         action="store_true",
@@ -261,6 +272,56 @@ def main(args=None):
     ignore_patterns = flatten_ignore_patterns(parsed.ignore)
     respect_gitignore = not parsed.no_gitignore
 
+    use_tui = parsed.tui or (
+        not parsed.cli
+        and not parsed.json
+        and not parsed.plot
+        and not parsed.save_plot
+        and sys.stdout.isatty()
+        and sys.stdin.isatty()
+    )
+    if use_tui:
+        from .tui import _clone_options, load_global_options, run_tui
+
+        raw_args = list(args) if args is not None else sys.argv[1:]
+        global_opts = load_global_options(parsed.repo_path or ".")
+        session_opts = _clone_options(global_opts, repo_path=parsed.repo_path or ".")
+        if parsed.branch is not None:
+            session_opts.branch = parsed.branch
+        if parsed.since is not None:
+            session_opts.since = parsed.since
+        if parsed.until is not None:
+            session_opts.until = parsed.until
+        if parsed.ignore is not None:
+            session_opts.ignore_patterns = ignore_patterns
+        if parsed.ext is not None:
+            session_opts.allowed_extensions = allowed_exts
+        if parsed.no_gitignore:
+            session_opts.respect_gitignore = False
+        if parsed.all_files:
+            session_opts.smart_filter = False
+        if parsed.no_blame:
+            session_opts.no_blame = True
+        if parsed.by_email:
+            session_opts.by_email = True
+        if any(a == "--sort" or a.startswith("--sort=") for a in raw_args):
+            session_opts.sort_by = parsed.sort
+        if parsed.top is not None:
+            session_opts.top_n = parsed.top if parsed.top > 0 else 0
+        if any(a in ("-w", "--workers") or a.startswith("--workers=") for a in raw_args):
+            session_opts.workers = max(1, parsed.workers)
+        if parsed.save_plot is not None:
+            session_opts.save_plot_path = parsed.save_plot
+
+        run_tui(
+            session_opts,
+            show_home=parsed.repo_path is None,
+            global_options=global_opts,
+        )
+        return
+
+    cli_repo_path = parsed.repo_path or "."
+
     progress = None
     task_id = None
 
@@ -289,7 +350,7 @@ def main(args=None):
                 progress = prg
                 task_id = prg.add_task("[cyan]Scanning repository files...", total=100)
                 summary = analyze_repository(
-                    repo_path=parsed.repo_path,
+                    repo_path=cli_repo_path,
                     branch=parsed.branch,
                     since=parsed.since,
                     until=parsed.until,
@@ -299,11 +360,12 @@ def main(args=None):
                     allowed_extensions=allowed_exts,
                     custom_ignore_patterns=ignore_patterns,
                     respect_gitignore=respect_gitignore,
-                    blame_progress_callback=blame_progress_callback
+                    blame_progress_callback=blame_progress_callback,
+                    max_workers=max(1, parsed.workers),
                 )
         else:
             summary = analyze_repository(
-                repo_path=parsed.repo_path,
+                repo_path=cli_repo_path,
                 branch=parsed.branch,
                 since=parsed.since,
                 until=parsed.until,
@@ -313,7 +375,8 @@ def main(args=None):
                 allowed_extensions=allowed_exts,
                 custom_ignore_patterns=ignore_patterns,
                 respect_gitignore=respect_gitignore,
-                blame_progress_callback=None
+                blame_progress_callback=None,
+                max_workers=max(1, parsed.workers),
             )
 
     except Exception as e:
@@ -346,7 +409,8 @@ def main(args=None):
     print_language_distribution(summary)
     print_folder_distribution(summary)
 
-    top_limit = parsed.top if parsed.top > 0 else None
+    cli_top = 20 if parsed.top is None else parsed.top
+    top_limit = cli_top if cli_top > 0 else None
     print_contributors_table(summary, sort_by=parsed.sort, top_n=top_limit)
     print_footer_tips(plot_requested=parsed.plot or bool(parsed.save_plot))
 

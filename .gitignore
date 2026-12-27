@@ -8,3 +8,4 @@ build/
 *.png
 demo_git_repo/
 .pytest_cache/
+.venv/

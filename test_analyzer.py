@@ -217,6 +217,152 @@ class TestGitAnalyzer(unittest.TestCase):
         self.assertIn("src/utils/", folder_names)
         self.assertIn("(root)", folder_names)
 
+    def test_tui_smoke(self):
+        import asyncio
+        from unittest.mock import patch
+        from textual.widgets import Button, TabbedContent
+        from git_analyzer.tui import (
+            AnalysisOptions,
+            GitAnalyzerApp,
+            HomeScreen,
+            OptionsScreen,
+            StatsScreen,
+            load_global_options,
+        )
+
+        self._create_and_commit("app.py", "print('a')\nprint('b')\n", "Alice", "alice@test.com", "init")
+        self._create_and_commit("util.ts", "export const x = 1;\n", "Bob", "bob@test.com", "add util")
+        os.makedirs(os.path.join(self.repo_dir, "subdir"), exist_ok=True)
+
+        cfg_root = os.path.join(self.temp_dir, "xdg_config")
+
+        async def _run():
+            # Home screen: centered banner, live preview pane, live resize reflow, Ctrl+C guard
+            app = GitAnalyzerApp(AnalysisOptions(repo_path=self.repo_dir), show_home=True)
+            async with app.run_test(size=(120, 34)) as pilot:
+                await pilot.pause()
+                self.assertEqual(app.theme, "ansi-dark")
+                self.assertIsInstance(app.screen, HomeScreen)
+                self.assertFalse(app.screen.has_class("stacked"))
+                # Live preview card recognizes git repo
+                self.assertTrue(app.screen.query_one("#preview-card").has_class("is-repo"))
+                self.assertFalse(app.screen.query_one("#btn-analyze", Button).disabled)
+
+                # Row 0 is '▶ Analyze test_repo', row 1 is separator, row 2 is '↑ ..', row 3 is 'subdir/'
+                # Click unhighlighted 'subdir/' once -> highlights without opening
+                await pilot.click("#folder-list", offset=(2, 3))
+                await pilot.pause()
+                self.assertIsInstance(app.screen, HomeScreen)
+                self.assertEqual(app.screen.browse_dir.name, "test_repo")
+
+                # Click the same highlighted 'subdir/' again after >0.5s -> enters subdir
+                await asyncio.sleep(0.6)
+                await pilot.click("#folder-list", offset=(2, 3))
+                await pilot.pause()
+                self.assertEqual(app.screen.browse_dir.name, "subdir")
+
+                # Reset to test_repo and click already-highlighted row 0 ('▶ Analyze') -> opens StatsScreen
+                app.screen.browse_dir = Path(self.repo_dir)
+                app.screen._refresh_folders()
+                await pilot.pause()
+                await pilot.click("#folder-list", offset=(2, 0))
+                await app.workers.wait_for_complete()
+                await pilot.pause()
+                self.assertIsInstance(app.screen, StatsScreen)
+
+                # Return Home via Escape
+                await pilot.press("escape")
+                await pilot.pause()
+                self.assertIsInstance(app.screen, HomeScreen)
+
+                # Resize narrow -> live reflow stacks panes
+                await pilot.resize_terminal(64, 30)
+                await pilot.pause()
+                self.assertTrue(app.screen.has_class("stacked"))
+                await pilot.resize_terminal(120, 34)
+                await pilot.pause()
+                self.assertFalse(app.screen.has_class("stacked"))
+
+                # Ctrl+C does NOT quit
+                await pilot.press("ctrl+c")
+                await pilot.pause()
+                self.assertTrue(app.is_running)
+
+                # Global Options on Home: left/right arrows switch tabs & persist to disk
+                await pilot.press("o")
+                await pilot.pause()
+                self.assertIsInstance(app.screen, OptionsScreen)
+                self.assertTrue(app.screen.is_global)
+                tc = app.screen.query_one("#opts-tabs", TabbedContent)
+                self.assertEqual(tc.active, "tab-filters")
+                await pilot.press("right")
+                await pilot.pause()
+                self.assertEqual(tc.active, "tab-speed")
+                await pilot.press("enter")  # toggle respect_gitignore -> False
+                await pilot.pause()
+                await pilot.press("right")
+                await pilot.pause()
+                self.assertEqual(tc.active, "tab-output")
+                await pilot.press("left")
+                await pilot.pause()
+                self.assertEqual(tc.active, "tab-speed")
+                await pilot.press("escape")
+                await pilot.pause()
+                self.assertFalse(app.global_options.respect_gitignore)
+                self.assertFalse(load_global_options().respect_gitignore)
+
+                # Analyze via 'a' hotkey -> StatsScreen session inherits global options
+                await pilot.press("a")
+                await app.workers.wait_for_complete()
+                await pilot.pause()
+                self.assertIsInstance(app.screen, StatsScreen)
+                self.assertFalse(app.screen.has_class("stacked"))
+                self.assertFalse(app.screen.options.respect_gitignore)
+
+                await pilot.resize_terminal(68, 32)
+                await pilot.pause()
+                self.assertTrue(app.screen.has_class("stacked"))
+
+                # Session sort & session option changes must NOT alter global options
+                await pilot.press("o")
+                await pilot.pause()
+                self.assertEqual(app.screen.options.sort_by, "lines")
+                self.assertEqual(app.global_options.sort_by, "commits")
+
+                await pilot.press("f")
+                await pilot.pause()
+                self.assertIsInstance(app.screen, OptionsScreen)
+                self.assertFalse(app.screen.is_global)
+                await pilot.press("2")
+                await pilot.pause()
+                await pilot.press("enter")  # flip respect_gitignore back ON for session only
+                await pilot.pause()
+                await pilot.press("escape")
+                await app.workers.wait_for_complete()
+                await pilot.pause()
+                self.assertTrue(app.screen.options.respect_gitignore)
+                self.assertFalse(app.global_options.respect_gitignore)
+                self.assertFalse(load_global_options().respect_gitignore)
+
+                # Return Home -> global options still intact
+                await pilot.press("m")
+                await pilot.pause()
+                self.assertIsInstance(app.screen, HomeScreen)
+                self.assertFalse(app.screen.options.respect_gitignore)
+
+                # Restore defaults button in Default Options persists defaults
+                await pilot.press("o")
+                await pilot.pause()
+                await pilot.click("#btn-opts-reset")
+                await pilot.pause()
+                await pilot.press("escape")
+                await pilot.pause()
+                self.assertTrue(app.global_options.respect_gitignore)
+                self.assertTrue(load_global_options().respect_gitignore)
+
+        with patch.dict(os.environ, {"XDG_CONFIG_HOME": cfg_root}):
+            asyncio.run(_run())
+
 
 if __name__ == "__main__":
     unittest.main()

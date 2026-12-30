@@ -127,7 +127,7 @@ gitanalyzer . --json                      # Output JSON
 
 | Key | Action |
 | --- | --- |
-| `←` / `→`, `Tab` / `Shift+Tab`, `1`–`4` | Switch tabs: **1 History**, **2 Files**, **3 Report**, **4 Save** *(Default Options on Home only)* |
+| `←` / `→`, `Tab` / `Shift+Tab`, `1`–`4` | Switch tabs: **1 History**, **2 Files**, **3 Report**, **4 General** *(Default Options on Home only)* |
 | `Enter` / 2nd click | Edit or toggle the highlighted option |
 | `r` (twice) | Restore defaults (factory defaults on Home, saved defaults on the Analysis page) |
 | `Esc` | Close |

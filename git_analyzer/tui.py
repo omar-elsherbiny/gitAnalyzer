@@ -39,7 +39,7 @@ from textual.widgets.option_list import Option
 from textual.worker import get_current_worker
 
 from .cli_formatter import build_report
-from .git_engine import analyze_repository, get_current_branch, get_git_root, get_head_commit_info, is_git_repo
+from .git_engine import analyze_repository, get_current_branch, get_git_root, is_git_repo
 from .models import RepoSummary
 
 # ---------------------------------------------------------------------------
@@ -47,11 +47,13 @@ from .models import RepoSummary
 # ---------------------------------------------------------------------------
 
 SORT_METRICS = ("commits", "lines", "additions", "deletions", "net", "churn")
-OPT_TAB_IDS = ("tab-filters", "tab-speed", "tab-output")
+OPT_TAB_IDS = ("tab-history", "tab-files", "tab-report")
+OPT_TAB_IDS_GLOBAL = ("tab-history", "tab-files", "tab-report", "tab-save")
 OPT_LIST_MAP = {
-    "tab-filters": "#list-filters",
-    "tab-speed": "#list-speed",
-    "tab-output": "#list-output",
+    "tab-history": "#list-history",
+    "tab-files": "#list-files",
+    "tab-report": "#list-report",
+    "tab-save": "#list-save",
 }
 _SKIP_DIRS = {"__pycache__", "node_modules", ".venv", "venv"}
 _FADE_EDGE = Style(color="bright_black", dim=True)
@@ -72,6 +74,10 @@ LOGO_LINES = (
 # Options & persistence
 # ---------------------------------------------------------------------------
 
+def _default_save_dir() -> str:
+    return str(Path.home() / "Downloads")
+
+
 @dataclass
 class AnalysisOptions:
     repo_path: str = "."
@@ -88,6 +94,7 @@ class AnalysisOptions:
     top_n: int = 0
     workers: int = 16
     save_plot_path: str = ""
+    save_dir: str = field(default_factory=_default_save_dir)
 
 
 def _config_path() -> Path:
@@ -133,6 +140,8 @@ def load_global_options(repo_path: str = ".") -> AnalysisOptions:
         opts.workers = data["workers"]
     if isinstance(data.get("save_plot_path"), str):
         opts.save_plot_path = data["save_plot_path"]
+    if isinstance(data.get("save_dir"), str) and data["save_dir"].strip():
+        opts.save_dir = data["save_dir"].strip()
     return opts
 
 
@@ -153,6 +162,7 @@ def save_global_options(opts: AnalysisOptions) -> None:
         "top_n": opts.top_n,
         "workers": opts.workers,
         "save_plot_path": opts.save_plot_path,
+        "save_dir": opts.save_dir or _default_save_dir(),
     }
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -178,6 +188,34 @@ def _is_git_root(folder: Path) -> bool:
     return (folder / ".git").exists()
 
 
+def _find_git_root_fast(folder: Path) -> Optional[Path]:
+    """Walk up parents checking for .git on disk — zero subprocesses (<0.1ms)."""
+    try:
+        cur = folder.resolve()
+    except Exception:
+        return None
+    for candidate in (cur, *cur.parents):
+        if (candidate / ".git").exists():
+            return candidate
+    return None
+
+
+def _read_branch_fast(root: Path) -> str:
+    """Read current branch straight from .git/HEAD without spawning git.exe."""
+    try:
+        head_file = root / ".git" / "HEAD"
+        if head_file.is_file():
+            raw = head_file.read_text(encoding="utf-8", errors="replace").strip()
+            if raw.startswith("ref: refs/heads/"):
+                return raw[len("ref: refs/heads/"):]
+            if raw.startswith("ref: "):
+                return raw.rsplit("/", 1)[-1]
+            return raw[:7]
+    except Exception:
+        pass
+    return get_current_branch(str(root))
+
+
 def _format_filters(opts: AnalysisOptions) -> Optional[str]:
     parts = []
     if opts.branch:
@@ -201,34 +239,6 @@ def _format_filters(opts: AnalysisOptions) -> Optional[str]:
     if opts.workers != 16:
         parts.append(f"workers={opts.workers}")
     return ", ".join(parts) if parts else None
-
-
-def _active_option_count(opts: AnalysisOptions) -> int:
-    return sum(
-        bool(x)
-        for x in (
-            opts.branch, opts.since, opts.until, opts.ignore_patterns,
-            opts.allowed_extensions, not opts.respect_gitignore,
-            not opts.smart_filter, opts.no_blame, opts.by_email,
-            opts.sort_by != "commits", opts.top_n > 0,
-            opts.workers != 16, opts.save_plot_path,
-        )
-    )
-
-
-def _options_summary_line(opts: AnalysisOptions) -> str:
-    parts = [
-        f"sort: {opts.sort_by}",
-        f"gitignore: {'on' if opts.respect_gitignore else 'off'}",
-        f"blame: {'off' if opts.no_blame else 'on'}",
-    ]
-    if opts.branch:
-        parts.append(f"branch: {opts.branch}")
-    if opts.since:
-        parts.append(f"since: {opts.since}")
-    if opts.ignore_patterns:
-        parts.append(f"ignore: {len(opts.ignore_patterns)}")
-    return "  ·  ".join(parts)
 
 
 def _options_to_cli_args(opts: AnalysisOptions, extra: List[str]) -> List[str]:
@@ -271,10 +281,10 @@ def _build_logo(width: int) -> Text:
         logo = Text()
         for line, style in LOGO_LINES:
             logo.append(line + "\n", style=style)
-        logo.append("Git Insights  ·  Code Ownership  ·  Activity", style="dim")
+        logo.append("\nGit Insights  ·  Code Ownership  ·  Activity", style="dim")
         return logo
     return Text.assemble(
-        ("⚡  G I T  A N A L Y Z E R\n", "bold bright_cyan"),
+        ("⚡  G I T  A N A L Y Z E R\n\n", "bold bright_cyan"),
         ("Git Insights · Code Ownership · Activity", "dim"),
     )
 
@@ -294,9 +304,9 @@ def _list_connected_drives() -> List[Path]:
 def _list_folder_entries(folder: Path) -> List[Optional[Tuple[str, str, str]]]:
     """Return (label, kind, payload) entries; None marks a horizontal separator."""
     entries: List[Optional[Tuple[str, str, str]]] = []
-    if _safe_is_git_repo(str(folder)):
-        root = Path(get_git_root(str(folder))).resolve()
-        branch = get_current_branch(str(folder))
+    root = _find_git_root_fast(folder)
+    if root is not None:
+        branch = _read_branch_fast(root)
         if root == folder.resolve():
             label = f"▶  Analyze {root.name or str(root)}  ({branch})"
         else:
@@ -350,8 +360,81 @@ def _fuzzy_score(query: str, text: str) -> Optional[int]:
     return score
 
 
+def _clean_remote_url(raw: str) -> str:
+    url = raw.strip().removesuffix(".git")
+    if url.startswith("git@"):
+        url = url[4:].replace(":", "/", 1)
+    for prefix in ("https://", "http://", "ssh://"):
+        if url.startswith(prefix):
+            url = url[len(prefix):]
+    return url
+
+
+def _run_git_quick(cwd: str, args: List[str]) -> str:
+    try:
+        res = subprocess.run(
+            ["git", *args], cwd=cwd, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=1.5,
+        )
+        return res.stdout.strip() if res.returncode == 0 else ""
+    except Exception:
+        return ""
+
+
+def _fetch_repo_snapshot(path: str, root: Path) -> Dict[str, object]:
+    """Lightweight git snapshot fetched off the UI thread for the Home preview card."""
+    branch = _read_branch_fast(root)
+    commits_raw = _run_git_quick(path, ["rev-list", "--count", "HEAD"])
+    commits = int(commits_raw) if commits_raw.isdigit() else 0
+    files_raw = _run_git_quick(path, ["ls-files"])
+    files = len(files_raw.splitlines()) if files_raw else 0
+    remote = _clean_remote_url(_run_git_quick(path, ["remote", "get-url", "origin"]))
+    log_raw = _run_git_quick(path, ["log", "-n", "5", "--format=%h\x1f%s\x1f%an\x1f%cr"])
+    recent: List[Tuple[str, str, str, str]] = []
+    for line in log_raw.splitlines():
+        parts = line.split("\x1f")
+        if len(parts) == 4:
+            recent.append((parts[0], parts[1], parts[2], parts[3]))
+    return {
+        "kind": "repo",
+        "root": root,
+        "branch": branch,
+        "commits": commits,
+        "files": files,
+        "remote": remote,
+        "recent": recent,
+    }
+
+
+def _fetch_folder_snapshot(folder: Path) -> Dict[str, object]:
+    """Quick non-recursive summary of a plain folder for the Home preview card."""
+    repos, dirs, files = [], [], 0
+    try:
+        for p in folder.iterdir():
+            if p.name.startswith(".") or p.name in _SKIP_DIRS or p.name.endswith(".egg-info"):
+                continue
+            if p.is_dir():
+                (repos if _is_git_root(p) else dirs).append(p.name)
+            else:
+                files += 1
+    except PermissionError:
+        pass
+    repos.sort(key=str.lower)
+    dirs.sort(key=str.lower)
+    return {"kind": "folder", "repos": repos, "dirs": dirs, "files": files}
+
+
 def _entry_style(kind: str) -> str:
     return {"open": "bold bright_cyan", "repo": "bold green", "up": "dim"}.get(kind, "")
+
+
+def _entry_text(label: str, kind: str) -> Text:
+    if kind == "open":
+        head, sep, branch = label.rpartition("  (")
+        if sep:
+            return Text.assemble((head, "bold cyan"), (f"  ({branch}", "dim cyan"))
+        return Text(label, style="bold cyan")
+    return Text(label, style=_entry_style(kind))
 
 
 # ---------------------------------------------------------------------------
@@ -445,12 +528,12 @@ class PromptModal(ModalScreen[Optional[str]]):
     CSS = """
     PromptModal { align: center middle; background: transparent; }
     #prompt-box {
-        width: 64; max-width: 94%; height: auto;
-        background: ansi_default; border: round ansi_cyan; padding: 1 2;
+        width: 66; max-width: 94%; height: auto;
+        background: ansi_default; border: round ansi_bright_cyan; padding: 1 2;
     }
-    #prompt-label { margin-bottom: 1; color: ansi_cyan; text-style: bold; }
+    #prompt-label { margin-bottom: 1; color: ansi_bright_cyan; text-style: bold; }
     #prompt-input { background: transparent; border: round ansi_bright_black; }
-    #prompt-input:focus { border: round ansi_cyan; }
+    #prompt-input:focus { border: round ansi_bright_cyan; }
     #prompt-error { color: ansi_red; height: auto; display: none; }
     #prompt-error.visible { display: block; }
     #prompt-buttons { height: 3; align: right middle; margin-top: 1; }
@@ -475,7 +558,7 @@ class PromptModal(ModalScreen[Optional[str]]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="prompt-box") as box:
-            box.border_title = f" {self._title} "
+            box.border_title = self._title
             yield Label(self._prompt, id="prompt-label")
             yield Input(value=self._value, placeholder=self._placeholder, id="prompt-input")
             yield Static("", id="prompt-error")
@@ -529,8 +612,8 @@ class QuitModal(ModalScreen[bool]):
 
     BINDINGS = [
         Binding("escape", "cancel", "Cancel"),
-        Binding("n", "cancel", "Cancel"),
-        Binding("y", "confirm", "Quit"),
+        Binding("n,N", "cancel", "Cancel"),
+        Binding("y,Y", "confirm", "Quit"),
         Binding("ctrl+q", "confirm", "Quit", priority=True),
         Binding("left", "focus_cancel", "Cancel", show=False),
         Binding("right", "focus_quit", "Quit", show=False),
@@ -539,8 +622,8 @@ class QuitModal(ModalScreen[bool]):
     CSS = """
     QuitModal { align: center middle; background: transparent; }
     #quit-box {
-        width: 48; max-width: 92%; height: auto;
-        background: ansi_default; border: round ansi_red; padding: 1 2;
+        width: 50; max-width: 92%; height: auto;
+        background: ansi_default; border: round ansi_bright_red; padding: 1 2;
     }
     #quit-text { width: 100%; text-align: center; margin-bottom: 1; }
     #quit-buttons { height: 3; align: center middle; }
@@ -550,7 +633,7 @@ class QuitModal(ModalScreen[bool]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="quit-box") as box:
-            box.border_title = " Quit GitAnalyzer "
+            box.border_title = "Quit GitAnalyzer"
             yield Static("Are you sure you want to exit?", id="quit-text")
             with Horizontal(id="quit-buttons"):
                 yield Button("Cancel", id="btn-quit-cancel")
@@ -589,8 +672,8 @@ class SelectModal(ModalScreen[Optional[str]]):
     CSS = """
     SelectModal { align: center middle; background: transparent; }
     #select-box {
-        width: 44; max-width: 92%; height: auto;
-        background: ansi_default; border: round ansi_cyan; padding: 1 2;
+        width: 46; max-width: 92%; height: auto;
+        background: ansi_default; border: round ansi_bright_cyan; padding: 1 2;
     }
     #select-list { background: transparent; border: none; height: auto; max-height: 12; }
     #select-hint { width: 100%; text-align: center; color: ansi_bright_black; margin-top: 1; height: auto; }
@@ -604,7 +687,7 @@ class SelectModal(ModalScreen[Optional[str]]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="select-box") as box:
-            box.border_title = f" {self._title} "
+            box.border_title = self._title
             yield OptionList(id="select-list")
             yield Static("↑/↓ move · Enter select · Esc cancel", id="select-hint")
 
@@ -626,24 +709,26 @@ class SelectModal(ModalScreen[Optional[str]]):
 
 
 class OptionsScreen(ModalScreen[Optional[Tuple[AnalysisOptions, bool]]]):
-    """3-tab Options modal: [1] Filters | [2] Speed | [3] Output."""
+    """Tabbed Options modal: [1] History | [2] Files | [3] Report | ([4] Save in Default Options)."""
 
     BINDINGS = [
-        Binding("1", "tab('tab-filters')", "Filters", show=False),
-        Binding("2", "tab('tab-speed')", "Speed", show=False),
-        Binding("3", "tab('tab-output')", "Output", show=False),
+        Binding("1", "tab('tab-history')", "History", show=False),
+        Binding("2", "tab('tab-files')", "Files", show=False),
+        Binding("3", "tab('tab-report')", "Report", show=False),
+        Binding("4", "tab('tab-save')", "Save", show=False),
         Binding("left", "step_tab(-1)", "Previous tab", show=False, priority=True),
         Binding("right", "step_tab(1)", "Next tab", show=False, priority=True),
         Binding("tab", "step_tab(1)", "Next tab", show=False, priority=True),
         Binding("shift+tab", "step_tab(-1)", "Previous tab", show=False, priority=True),
+        Binding("r,R", "confirm_reset", "Restore defaults", show=False),
         Binding("escape", "done", "Done"),
     ]
 
     CSS = """
     OptionsScreen { align: center middle; background: transparent; }
     #opts-box {
-        width: 78; max-width: 96%; height: auto; max-height: 90%;
-        background: ansi_default; border: round ansi_cyan; padding: 1 2;
+        width: 78; max-width: 94%; height: auto; max-height: 90%;
+        background: ansi_default; border: round ansi_bright_cyan; padding: 1 2;
     }
     #opts-tabs { height: auto; background: transparent; }
     #opts-tabs TabPane { padding: 1 0 0 0; height: auto; }
@@ -658,26 +743,31 @@ class OptionsScreen(ModalScreen[Optional[Tuple[AnalysisOptions, bool]]]):
         self.opts = _clone_options(options)
         self.is_global = is_global
         self.data_changed = False
+        self._last_reset_press = 0.0
 
     def compose(self) -> ComposeResult:
-        title = " ⚙  Default Options (saved) " if self.is_global else " ⚙  Analysis Options (this run only) "
+        title = "⚙  Default Options (saved)" if self.is_global else "⚙  Analysis Options"
         with Vertical(id="opts-box") as box:
             box.border_title = title
             with TabbedContent(id="opts-tabs"):
-                with TabPane("1 Filters", id="tab-filters"):
-                    yield ClickOptionList(id="list-filters")
-                with TabPane("2 Speed", id="tab-speed"):
-                    yield ClickOptionList(id="list-speed")
-                with TabPane("3 Output", id="tab-output"):
-                    yield ClickOptionList(id="list-output")
+                with TabPane("1 History", id="tab-history"):
+                    yield ClickOptionList(id="list-history")
+                with TabPane("2 Files", id="tab-files"):
+                    yield ClickOptionList(id="list-files")
+                with TabPane("3 Report", id="tab-report"):
+                    yield ClickOptionList(id="list-report")
+                if self.is_global:
+                    with TabPane("4 Save", id="tab-save"):
+                        yield ClickOptionList(id="list-save")
             with Horizontal(id="opts-actions"):
                 yield Button("Restore defaults", id="btn-opts-reset", classes="danger-btn")
                 yield Button("Done", id="btn-opts-done", classes="primary-btn")
-            yield Static("←/→ or 1-3 tabs · Click again/Enter edit · Esc done", id="opts-hint")
+            tabs_label = "1-4" if self.is_global else "1-3"
+            yield Static(f"←/→ or {tabs_label} tabs   ·   Enter edit   ·   r reset   ·   Esc done", id="opts-hint")
 
     def on_mount(self) -> None:
         self._refresh_all()
-        self.query_one("#list-filters", ClickOptionList).focus()
+        self.query_one("#list-history", ClickOptionList).focus()
 
     def _onoff(self, val: bool) -> str:
         return "[ON]" if val else "[OFF]"
@@ -694,25 +784,29 @@ class OptionsScreen(ModalScreen[Optional[Tuple[AnalysisOptions, bool]]]):
         o = self.opts
         ext_val = ", ".join(sorted(o.allowed_extensions)) if o.allowed_extensions else "(all)"
         ign_val = ", ".join(o.ignore_patterns) if o.ignore_patterns else "(none)"
-        self._set_list("#list-filters", [
+        self._set_list("#list-history", [
             _option_row("Branch (-b)", o.branch or "HEAD", "branch"),
             _option_row("Since (-s)", o.since or "(all time)", "since"),
             _option_row("Until (-u)", o.until or "(latest)", "until"),
+        ])
+        self._set_list("#list-files", [
+            _option_row("Respect .gitignore", self._onoff(o.respect_gitignore), "gitignore"),
+            _option_row("Smart filter", self._onoff(o.smart_filter), "smart"),
             _option_row("Ignore patterns (-i)", ign_val, "ignore"),
             _option_row("Extensions only (-e)", ext_val, "ext"),
         ])
-        self._set_list("#list-speed", [
-            _option_row("Respect .gitignore", self._onoff(o.respect_gitignore), "gitignore"),
-            _option_row("Smart filter", self._onoff(o.smart_filter), "smart"),
-            _option_row("Skip blame (--no-blame)", self._onoff(o.no_blame), "noblame"),
-            _option_row("Blame workers (-w)", str(o.workers), "workers"),
-        ])
-        self._set_list("#list-output", [
+        self._set_list("#list-report", [
             _option_row("Sort metric (--sort)", o.sort_by, "sort"),
             _option_row("Top N (--top)", str(o.top_n) if o.top_n > 0 else "0 (all)", "top"),
             _option_row("Group by email (--by-email)", self._onoff(o.by_email), "email"),
+            _option_row("Skip blame (--no-blame)", self._onoff(o.no_blame), "noblame"),
+            _option_row("Blame workers (-w)", str(o.workers), "workers"),
             _option_row("Save plot (--save-plot)", o.save_plot_path or "(auto)", "saveplot"),
         ])
+        if self.is_global:
+            self._set_list("#list-save", [
+                _option_row("Save location", o.save_dir or _default_save_dir(), "savedir"),
+            ])
 
     @on(TabbedContent.TabActivated, "#opts-tabs")
     def _on_tab_activated(self, event: TabbedContent.TabActivated) -> None:
@@ -722,13 +816,36 @@ class OptionsScreen(ModalScreen[Optional[Tuple[AnalysisOptions, bool]]]):
                 lst.highlighted = 0
             lst.focus()
 
+    def _tab_ids(self) -> Tuple[str, ...]:
+        return OPT_TAB_IDS_GLOBAL if self.is_global else OPT_TAB_IDS
+
     def action_tab(self, tab_id: str) -> None:
-        self.query_one("#opts-tabs", TabbedContent).active = tab_id
+        if tab_id in self._tab_ids():
+            self.query_one("#opts-tabs", TabbedContent).active = tab_id
 
     def action_step_tab(self, delta: int) -> None:
         tc = self.query_one("#opts-tabs", TabbedContent)
-        idx = OPT_TAB_IDS.index(tc.active) if tc.active in OPT_TAB_IDS else 0
-        tc.active = OPT_TAB_IDS[(idx + delta) % len(OPT_TAB_IDS)]
+        tabs = self._tab_ids()
+        idx = tabs.index(tc.active) if tc.active in tabs else 0
+        tc.active = tabs[(idx + delta) % len(tabs)]
+
+    def _reset_target(self) -> Tuple[AnalysisOptions, str]:
+        if self.is_global:
+            return AnalysisOptions(repo_path=self.opts.repo_path), "Restored defaults"
+        return _clone_options(self.app.global_options, repo_path=self.opts.repo_path), "Restored saved defaults"  # type: ignore[attr-defined]
+
+    def action_confirm_reset(self) -> None:
+        target, _ = self._reset_target()
+        if target == self.opts:
+            self.app.notify("Already at defaults", timeout=2)
+            return
+        now = time.monotonic()
+        if (now - self._last_reset_press) <= _QUIT_CONFIRM_WINDOW:
+            self._last_reset_press = 0.0
+            self._on_reset_btn()
+            return
+        self._last_reset_press = now
+        self.app.notify("Press r again to restore defaults", timeout=_QUIT_CONFIRM_WINDOW)
 
     def action_done(self) -> None:
         self.dismiss((self.opts, self.data_changed))
@@ -739,10 +856,14 @@ class OptionsScreen(ModalScreen[Optional[Tuple[AnalysisOptions, bool]]]):
 
     @on(Button.Pressed, "#btn-opts-reset")
     def _on_reset_btn(self) -> None:
-        self.opts = AnalysisOptions(repo_path=self.opts.repo_path)
+        target, msg = self._reset_target()
+        if target == self.opts:
+            self.app.notify("Already at defaults", timeout=2)
+            return
+        self.opts = target
         self.data_changed = True
         self._refresh_all()
-        self.app.notify("Restored defaults", timeout=2)
+        self.app.notify(msg, timeout=2)
 
     def _edit(self, title: str, prompt: str, value: str, placeholder: str, apply_fn: Callable[[str], None], rerun: bool = True) -> None:
         def _after(res: Optional[str]) -> None:
@@ -795,7 +916,26 @@ class OptionsScreen(ModalScreen[Optional[Tuple[AnalysisOptions, bool]]]):
         elif oid == "top":
             self._edit("Top N", "Max contributors (0 = all):", str(o.top_n), "0", lambda v: setattr(o, "top_n", int(v.strip()) if v.strip().isdigit() else 0), rerun=False)
         elif oid == "saveplot":
-            self._edit("Save Plot", "Output image path (blank = auto):", o.save_plot_path, "chart.png", lambda v: setattr(o, "save_plot_path", v.strip()), rerun=False)
+            self._edit("Save Plot", "Filename or full path (blank = auto):", o.save_plot_path, "chart.png", lambda v: setattr(o, "save_plot_path", v.strip()), rerun=False)
+        elif oid == "savedir":
+            def _validate_dir(raw: str) -> Optional[str]:
+                cleaned = raw.strip()
+                if not cleaned:
+                    return None
+                if not Path(os.path.expanduser(cleaned)).is_dir():
+                    return "Folder not found"
+                return None
+
+            def _after_dir(res: Optional[str]) -> None:
+                if res is not None:
+                    cleaned = res.strip()
+                    o.save_dir = str(Path(os.path.expanduser(cleaned)).resolve()) if cleaned else _default_save_dir()
+                    self._refresh_all()
+
+            self.app.push_screen(
+                PromptModal("Save Location", "Folder for exported PNG / JSON (blank = Downloads):", o.save_dir, _default_save_dir(), validator=_validate_dir),
+                _after_dir,
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -806,38 +946,41 @@ class HomeScreen(Screen[None]):
     """Framed centered Slant banner + live Repo Preview (left) + Browse Folders (right)."""
 
     BINDINGS = [
-        Binding("tab", "toggle_focus", "Switch pane", show=False),
+        Binding("tab", "cycle_focus(1)", "Next control", show=False),
+        Binding("shift+tab", "cycle_focus(-1)", "Previous control", show=False),
         Binding("left", "parent_folder", "Parent folder", show=False),
         Binding("right", "open_highlighted", "Browse into folder", show=False),
         Binding("shift+left", "nav_back", "Back", show=False),
         Binding("shift+right", "nav_forward", "Forward", show=False),
-        Binding("backspace", "parent_folder", "Parent folder", show=False),
+        Binding("backspace", "backspace_key", "Parent folder", show=False),
         Binding("tilde", "home_folder", "Home folder", show=False),
-        Binding("f", "toggle_find", "Find folder", show=False),
-        Binding("o", "open_options", "Default options", show=False),
-        Binding("p", "paste_path", "Paste path", show=False),
-        Binding("a", "analyze_selected", "Analyze", show=False),
+        Binding("f,F", "toggle_find", "Find folder", show=False),
+        Binding("ctrl+f", "toggle_find_ctrl", "Toggle find", show=False, priority=True),
+        Binding("o,O", "open_options", "Default options", show=False),
+        Binding("p,P", "paste_path", "Paste path", show=False),
+        Binding("a,A", "analyze_selected", "Analyze", show=False),
         Binding("escape", "escape_action", "Cancel / Quit", show=False),
     ]
 
     CSS = """
     HomeScreen { background: transparent; padding: 1 2; }
-    #home-frame { background: transparent; border: round ansi_bright_black; padding: 1 2; height: 1fr; }
+    #home-frame { background: transparent; border: round ansi_bright_black; padding: 0 2 1 2; height: 1fr; }
     #home-banner { width: 100%; content-align: center middle; text-align: center; margin-bottom: 1; height: auto; }
-    #home-panes { height: 1fr; min-height: 12; grid-size: 2; grid-gutter: 0 2; }
+    #home-panes { height: 1fr; min-height: 15; grid-size: 2; grid-gutter: 0 1; }
     HomeScreen.stacked #home-panes { grid-size: 1; grid-gutter: 1 0; }
     #pane-left { background: transparent; height: 1fr; }
     #preview-card {
         background: transparent; border: round ansi_bright_black;
-        padding: 1 2; height: 1fr; min-height: 6; margin-bottom: 1;
+        padding: 1 2; height: 1fr; min-height: 6; margin: 0;
     }
     #preview-card.is-repo { border: round ansi_green; }
     #preview-name { text-style: bold; }
     #preview-path { color: ansi_bright_black; margin-bottom: 1; }
     #preview-meta { height: auto; }
-    #home-btn-grid { grid-size: 2; grid-gutter: 0 1; height: auto; }
+    #preview-extra { height: auto; margin-top: 1; display: none; }
+    #preview-extra.visible { display: block; }
+    #home-btn-grid { grid-size: 2; grid-gutter: 0 1; height: 6; margin: 0; }
     #home-btn-grid Button { width: 100%; margin: 0; }
-    #opts-strip { color: ansi_bright_black; text-align: center; margin-top: 1; height: auto; }
     #pane-right { background: transparent; border: round ansi_bright_black; padding: 0 1; height: 1fr; }
     #pane-right:focus-within { border: round ansi_cyan; }
     #browser-bar { height: 1; margin: 0 0 1 0; align-vertical: middle; }
@@ -858,7 +1001,9 @@ class HomeScreen(Screen[None]):
         self.browse_dir = Path(base if os.path.isdir(base) else ".").resolve()
         self.at_drives = False
         self._jump_query = ""
-        self._info_cache: Dict[str, Tuple[bool, str, str]] = {}
+        self._preview_cache: Dict[str, Dict[str, object]] = {}
+        self._preview_target: Optional[Path] = None
+        self._preview_timer = None
         self._back_stack: List[Optional[Path]] = []
         self._forward_stack: List[Optional[Path]] = []
 
@@ -868,22 +1013,22 @@ class HomeScreen(Screen[None]):
             with Grid(id="home-panes"):
                 with Vertical(id="pane-left"):
                     with Vertical(id="preview-card") as pc:
-                        pc.border_title = " Selected Folder "
+                        pc.border_title = "Selected Folder"
                         yield Static("", id="preview-name")
                         yield Static("", id="preview-path")
                         yield Static("", id="preview-meta")
+                        yield Static("", id="preview-extra")
                     with Grid(id="home-btn-grid"):
                         yield Button(Text.assemble(("Analyze ", "bold"), ("[a]", "dim")), id="btn-analyze", classes="primary-btn")
                         yield Button(Text.assemble("Paste Path ", ("[p]", "dim")), id="btn-paste")
                         yield Button(Text.assemble("Options ", ("[o]", "dim")), id="btn-options")
                         yield Button(Text.assemble("Quit ", ("[Ctrl+Q]", "dim")), id="btn-quit", classes="danger-btn")
-                    yield Static("", id="opts-strip")
                 with Vertical(id="pane-right") as right_box:
-                    right_box.border_title = " Browse Folders "
+                    right_box.border_title = "Browse Folders"
                     with Horizontal(id="browser-bar"):
                         yield Static("", id="browser-path")
                         yield Static("~ Home", id="chip-home", classes="nav-chip")
-                    yield Input(placeholder="Find folder… (Enter open · Esc cancel)", id="jump-input")
+                    yield Input(placeholder="Find folder… (Enter open · Esc cancel)", select_on_focus=False, id="jump-input")
                     yield ClickOptionList(id="folder-list")
             yield Static(
                 "↑/↓ move  ·  ← up  ·  → browse  ·  f find  ·  Enter analyze/open",
@@ -893,11 +1038,12 @@ class HomeScreen(Screen[None]):
     def on_mount(self) -> None:
         self._apply_layout(self.size.width)
         self._refresh_folders()
-        self._refresh_opts_strip()
+        self.call_after_refresh(self._render_preview_extra)
         self.query_one("#folder-list", ClickOptionList).focus()
 
     def on_resize(self, event: events.Resize) -> None:
         self._apply_layout(event.size.width)
+        self.call_after_refresh(self._render_preview_extra)
 
     def _apply_layout(self, width: int) -> None:
         inner_w = max(40, width - 10)
@@ -916,36 +1062,155 @@ class HomeScreen(Screen[None]):
             short = "…" + short[-(max_dir - 1):]
         self.query_one("#browser-path", Static).update(short)
 
-    def _get_repo_preview(self, folder: Path) -> Tuple[bool, str, str]:
-        key = str(folder)
-        if key not in self._info_cache:
-            if _safe_is_git_repo(key):
-                root = Path(get_git_root(key)).resolve()
-                branch = get_current_branch(key)
-                h, msg, _, _ = get_head_commit_info(key)
-                if root == folder.resolve():
-                    detail = f"[green]● Git repository[/]  [cyan]{branch}[/]"
-                else:
-                    detail = f"[green]● Inside repo:[/] [bold]{root.name}[/]  [cyan]{branch}[/]\n[dim]Analyzes whole repo at {root}[/]"
-                if h:
-                    detail += f"\n[dim]Latest:[/] {h} {msg[:40] + ('…' if len(msg) > 40 else '')}"
-                self._info_cache[key] = (True, detail, key)
-            else:
-                self._info_cache[key] = (False, "[dim]Folder — click again or press Enter to browse inside[/]", key)
-        return self._info_cache[key]
+    def _format_repo_meta(self, target: Path, root: Path, branch: str, latest: Optional[Tuple[str, str]] = None) -> Text:
+        out = Text()
+        if root == target.resolve():
+            out.append("● Git repository", style="green")
+            out.append("  ")
+            out.append(branch, style="cyan")
+        else:
+            out.append("● Inside repo: ", style="green")
+            out.append(root.name, style="bold")
+            out.append("  ")
+            out.append(branch, style="cyan")
+            out.append(f"\nAnalyzes whole repo at {root}", style="dim")
+        if latest:
+            h, msg = latest
+            short = msg[:44] + ("…" if len(msg) > 44 else "")
+            out.append("\nLatest: ", style="dim")
+            out.append(f"{h} {short}")
+        return out
+
+    def _cancel_preview_timer(self) -> None:
+        if self._preview_timer is not None:
+            self._preview_timer.stop()
+            self._preview_timer = None
 
     def _update_preview(self, target: Path) -> None:
-        is_repo, detail, path_str = self._get_repo_preview(target)
+        self._preview_target = target
+        self._cancel_preview_timer()
+        key = str(target)
+        root = _find_git_root_fast(target)
+        is_repo = root is not None
         self.query_one("#preview-card", Vertical).set_class(is_repo, "is-repo")
-        self.query_one("#preview-name", Static).update(f"{'● ' if is_repo else '▸ '}{target.name or str(target)}")
-        self.query_one("#preview-path", Static).update(path_str)
-        self.query_one("#preview-meta", Static).update(detail)
+        self.query_one("#preview-name", Static).update(Text(f"{'● ' if is_repo else '▸ '}{target.name or key}"))
+        self.query_one("#preview-path", Static).update(Text(key))
         self.query_one("#btn-analyze", Button).disabled = not is_repo
 
-    def _refresh_opts_strip(self) -> None:
-        n = _active_option_count(self.options)
-        self.query_one("#btn-options", Button).label = Text.assemble(f"Options ({n}) " if n else "Options ", ("[o]", "dim"))
-        self.query_one("#opts-strip", Static).update(_options_summary_line(self.options))
+        snap = self._preview_cache.get(key)
+        if snap is not None:
+            if is_repo and root is not None:
+                recent: List[Tuple[str, str, str, str]] = snap.get("recent", [])  # type: ignore[assignment]
+                latest = (recent[0][0], recent[0][1]) if recent else None
+                self.query_one("#preview-meta", Static).update(
+                    self._format_repo_meta(target, root, str(snap.get("branch", "")), latest)
+                )
+            else:
+                self.query_one("#preview-meta", Static).update("[dim]Folder — click again or press Enter to browse inside[/]")
+            self._render_preview_extra()
+            return
+
+        if is_repo and root is not None:
+            branch = _read_branch_fast(root)
+            self.query_one("#preview-meta", Static).update(self._format_repo_meta(target, root, branch))
+        else:
+            self.query_one("#preview-meta", Static).update("[dim]Folder — click again or press Enter to browse inside[/]")
+        self.query_one("#preview-extra", Static).remove_class("visible")
+        # Debounce on the event loop so rapid ↑/↓ spawns zero threads or git processes.
+        self._preview_timer = self.set_timer(0.12, lambda t=target, r=root: self._load_preview_async(t, r))
+
+    def _render_preview_extra(self) -> None:
+        extra = self.query_one("#preview-extra", Static)
+        card = self.query_one("#preview-card", Vertical)
+        card_h, card_w = card.size.height, max(24, card.size.width - 2)
+        if self.at_drives or self._preview_target is None or card_h < 10:
+            extra.remove_class("visible")
+            return
+
+        target = self._preview_target
+        snap = self._preview_cache.get(str(target))
+        if snap is None:
+            extra.remove_class("visible")
+            return
+
+        out = Text()
+        out.append("─" * card_w + "\n", style="dim")
+        if snap.get("kind") == "repo":
+            commits = int(snap.get("commits", 0))
+            files = int(snap.get("files", 0))
+            remote = str(snap.get("remote", ""))
+            recent: List[Tuple[str, str, str, str]] = snap.get("recent", [])  # type: ignore[assignment]
+            out.append(f"{commits:,}", style="bold cyan")
+            out.append(" commits   ")
+            out.append("·", style="dim")
+            out.append("   ")
+            out.append(f"{files:,}", style="bold magenta")
+            out.append(" tracked files")
+            if recent:
+                _, _, author, rel = recent[0]
+                out.append("\nUpdated  ", style="dim")
+                out.append(rel)
+                out.append(" by ", style="dim")
+                out.append(author[:24], style="bold")
+            if remote:
+                short_remote = remote if len(remote) <= card_w - 10 else "…" + remote[-(card_w - 11):]
+                out.append("\nRemote   ", style="dim")
+                out.append(short_remote, style="cyan")
+            max_commits = min(len(recent), max(0, card_h - 11))
+            if max_commits >= 2:
+                out.append("\n\nRecent commits", style="dim")
+                for h, msg, _, rel in recent[:max_commits]:
+                    budget = max(12, card_w - len(h) - len(rel) - 6)
+                    short_msg = msg[:budget] + ("…" if len(msg) > budget else "")
+                    out.append("\n")
+                    out.append(h, style="cyan")
+                    out.append(f"  {short_msg}  ")
+                    out.append(rel, style="dim")
+        else:
+            repos: List[str] = snap.get("repos", [])  # type: ignore[assignment]
+            dirs: List[str] = snap.get("dirs", [])  # type: ignore[assignment]
+            files = int(snap.get("files", 0))
+            if repos or dirs or files:
+                first = True
+                if repos:
+                    out.append(str(len(repos)), style="bold green")
+                    out.append(f" Git repo{'s' if len(repos) != 1 else ''}")
+                    first = False
+                if dirs:
+                    if not first:
+                        out.append("   ·   ", style="dim")
+                    out.append(f"{len(dirs)} folder{'s' if len(dirs) != 1 else ''}")
+                    first = False
+                if files:
+                    if not first:
+                        out.append("   ·   ", style="dim")
+                    out.append(f"{files} file{'s' if files != 1 else ''}")
+                max_items = min(len(repos) + len(dirs), max(0, card_h - 10))
+                if max_items >= 2:
+                    out.append("\n\nInside", style="dim")
+                    items = [(f"●  {r}/", "green") for r in repos] + [(f"▸  {d}/", "") for d in dirs]
+                    for label, style in items[:max_items]:
+                        out.append("\n")
+                        out.append(label, style=style)
+            else:
+                out.append("Empty folder", style="dim")
+
+        extra.update(out)
+        extra.add_class("visible")
+
+    @work(thread=True, exclusive=True, group="preview")
+    def _load_preview_async(self, target: Path, root: Optional[Path]) -> None:
+        worker = get_current_worker()
+        key = str(target)
+        snap = _fetch_repo_snapshot(key, root) if root is not None else _fetch_folder_snapshot(target)
+        if worker.is_cancelled:
+            return
+        self._preview_cache[key] = snap
+        self.app.call_from_thread(self._apply_preview_loaded, target)
+
+    def _apply_preview_loaded(self, target: Path) -> None:
+        if self._preview_target == target and not self.at_drives:
+            self._update_preview(target)
 
     def _refresh_folders(self) -> None:
         fl = self.query_one("#folder-list", ClickOptionList)
@@ -972,24 +1237,26 @@ class HomeScreen(Screen[None]):
                     if sc is not None:
                         matches.append((sc, label, kind, payload))
                 matches.sort(key=lambda x: (x[0], x[1].lower()))
-                fl.add_options([Option(Text(lbl, style=_entry_style(k)), id=p) for _, lbl, k, p in matches])
+                fl.add_options([Option(_entry_text(lbl, k), id=p) for _, lbl, k, p in matches])
             else:
                 for entry in raw:
                     if entry is None:
                         fl.add_option(None)
                     else:
                         lbl, k, p = entry
-                        fl.add_option(Option(Text(lbl, style=_entry_style(k)), id=p))
+                        fl.add_option(Option(_entry_text(lbl, k), id=p))
 
         if fl.option_count:
             fl.highlighted = 0 if query else min(prev, fl.option_count - 1)
         self._update_folder_title(self.size.width)
 
         if self.at_drives:
+            self._preview_target = None
             self.query_one("#preview-card", Vertical).remove_class("is-repo")
             self.query_one("#preview-name", Static).update("▪ Connected Drives")
             self.query_one("#preview-path", Static).update("Select a drive to browse")
             self.query_one("#preview-meta", Static).update("[dim]Click again or press Enter to open a drive[/]")
+            self.query_one("#preview-extra", Static).remove_class("visible")
             self.query_one("#btn-analyze", Button).disabled = True
         else:
             self._update_preview(self.browse_dir)
@@ -1028,6 +1295,11 @@ class HomeScreen(Screen[None]):
             self.at_drives = False
             self.browse_dir = resolved
         self._save_location()
+        inp = self.query_one("#jump-input", Input)
+        if self._jump_query or inp.has_class("visible"):
+            self._jump_query = ""
+            inp.value = ""
+            inp.remove_class("visible")
         self._refresh_folders()
         fl = self.query_one("#folder-list", ClickOptionList)
         if fl.option_count:
@@ -1054,22 +1326,49 @@ class HomeScreen(Screen[None]):
 
     def action_toggle_find(self) -> None:
         inp = self.query_one("#jump-input", Input)
+        if not inp.has_class("visible"):
+            inp.add_class("visible")
+        inp.focus()
+
+    def action_toggle_find_ctrl(self) -> None:
+        inp = self.query_one("#jump-input", Input)
         if inp.has_class("visible"):
             self._close_find()
         else:
             inp.add_class("visible")
             inp.focus()
 
+    def _home_buttons(self) -> List[Button]:
+        return [b for b in self.query("#home-btn-grid Button") if isinstance(b, Button) and not b.disabled]
+
+    def check_action(self, action: str, parameters: tuple) -> Optional[bool]:
+        if action in ("open_options", "paste_path", "analyze_selected", "home_folder", "toggle_find"):
+            if self.query_one("#jump-input", Input).has_class("visible"):
+                return False
+        return True
+
+    def action_backspace_key(self) -> None:
+        inp = self.query_one("#jump-input", Input)
+        if inp.has_class("visible"):
+            inp.focus()
+            inp.cursor_position = len(inp.value)
+            inp.action_delete_left()
+            return
+        self.action_parent_folder()
+
     def action_parent_folder(self) -> None:
-        if self.at_drives:
+        if self.query_one("#jump-input", Input).has_focus or self.at_drives:
             return
         parent = self.browse_dir.parent
         if parent != self.browse_dir:
             self._navigate_to(parent)
         elif os.name == "nt":
             self._navigate_to(None)
+        self.query_one("#folder-list", ClickOptionList).focus()
 
     def action_open_highlighted(self) -> None:
+        if self.query_one("#jump-input", Input).has_focus:
+            return
         fl = self.query_one("#folder-list", ClickOptionList)
         if not (fl.has_focus and fl.highlighted is not None and fl.highlighted < fl.option_count):
             return
@@ -1097,13 +1396,13 @@ class HomeScreen(Screen[None]):
     def action_home_folder(self) -> None:
         self._navigate_to(Path.home())
 
-    def action_toggle_focus(self) -> None:
-        fl = self.query_one("#folder-list", ClickOptionList)
-        if fl.has_focus:
-            target = "#btn-paste" if self.query_one("#btn-analyze", Button).disabled else "#btn-analyze"
-            self.query_one(target, Button).focus()
+    def action_cycle_focus(self, delta: int) -> None:
+        ring: List = [self.query_one("#folder-list", ClickOptionList), *self._home_buttons()]
+        if self.focused in ring:
+            idx = ring.index(self.focused)
+            ring[(idx + delta) % len(ring)].focus()
         else:
-            fl.focus()
+            ring[0].focus()
 
     def action_analyze_selected(self) -> None:
         target = self._highlighted_target()
@@ -1126,6 +1425,7 @@ class HomeScreen(Screen[None]):
             return None
 
         def _after(raw: Optional[str]) -> None:
+            self.query_one("#folder-list", ClickOptionList).focus()
             if not raw or not raw.strip():
                 return
             candidate = Path(os.path.expanduser(raw.strip())).resolve()
@@ -1142,6 +1442,7 @@ class HomeScreen(Screen[None]):
 
     def action_open_options(self) -> None:
         def _after(result: Optional[Tuple[AnalysisOptions, bool]]) -> None:
+            self.query_one("#folder-list", ClickOptionList).focus()
             if result is None:
                 return
             new_opts, _ = result
@@ -1156,7 +1457,6 @@ class HomeScreen(Screen[None]):
                 self.app.notify("Default options saved", timeout=2)
             except Exception as exc:
                 self.app.notify(f"Could not save options: {exc}", severity="error")
-            self._refresh_opts_strip()
 
         self.app.push_screen(OptionsScreen(self.options, is_global=True), _after)
 
@@ -1164,9 +1464,40 @@ class HomeScreen(Screen[None]):
         if self.query_one("#jump-input", Input).has_class("visible"):
             self._close_find()
             return
-        self.app.push_screen(QuitModal(), lambda ok: self.app.exit() if ok else None)
+        self.app.push_screen(
+            QuitModal(),
+            lambda ok: self.app.exit() if ok else self.query_one("#folder-list", ClickOptionList).focus(),
+        )
 
     # --- Events ---
+
+    @on(events.Key)
+    def _on_find_key(self, event: events.Key) -> None:
+        inp = self.query_one("#jump-input", Input)
+        fl = self.query_one("#folder-list", ClickOptionList)
+        if inp.has_focus and event.key == "down":
+            if fl.option_count == 0:
+                return
+            fl.focus()
+            if fl.highlighted is None:
+                fl.highlighted = 0
+            elif fl.option_count > 1:
+                fl.action_cursor_down()
+            event.prevent_default()
+            event.stop()
+            return
+        if not inp.has_class("visible"):
+            return
+        if fl.has_focus and event.key == "up" and fl.highlighted == 0:
+            inp.focus()
+            event.prevent_default()
+            event.stop()
+        elif not inp.has_focus and event.is_printable and event.character:
+            inp.focus()
+            inp.cursor_position = len(inp.value)
+            inp.insert_text_at_cursor(event.character)
+            event.prevent_default()
+            event.stop()
 
     @on(Input.Changed, "#jump-input")
     def _on_find_changed(self, event: Input.Changed) -> None:
@@ -1225,13 +1556,13 @@ class StatsScreen(Screen[None]):
     """Rounded-card Rich report with foreground scroll fade and grouped action boxes."""
 
     BINDINGS = [
-        Binding("o", "cycle_sort", "Sort", show=False, priority=True),
-        Binding("r", "refresh", "Refresh", show=False, priority=True),
-        Binding("p", "open_plot", "Plot", show=False, priority=True),
-        Binding("s", "save_plot", "Save PNG", show=False, priority=True),
-        Binding("j", "export_json", "JSON", show=False, priority=True),
-        Binding("f", "open_options", "Options", show=False, priority=True),
-        Binding("m", "go_home", "Home", show=False, priority=True),
+        Binding("o,O", "cycle_sort", "Sort", show=False, priority=True),
+        Binding("r,R", "refresh", "Refresh", show=False, priority=True),
+        Binding("p,P", "open_plot", "Plot", show=False, priority=True),
+        Binding("s,S", "save_plot", "Save PNG", show=False, priority=True),
+        Binding("j,J", "export_json", "JSON", show=False, priority=True),
+        Binding("f,F", "open_options", "Options", show=False, priority=True),
+        Binding("m,M", "go_home", "Home", show=False, priority=True),
         Binding("escape", "go_home", "Home", show=False, priority=True),
         Binding("backspace", "go_home", "Home", show=False, priority=True),
     ]
@@ -1389,10 +1720,14 @@ class StatsScreen(Screen[None]):
     # --- Actions & clicks ---
 
     def action_cycle_sort(self) -> None:
-        self.options.sort_by = SORT_METRICS[(SORT_METRICS.index(self.options.sort_by) + 1) % len(SORT_METRICS)]
-        self._update_sort_label()
-        self._render_report()
-        self.app.notify(f"Sorted by {self.options.sort_by}", timeout=2)
+        def _after_sort(picked: Optional[str]) -> None:
+            if picked is None or picked not in SORT_METRICS or picked == self.options.sort_by:
+                return
+            self.options.sort_by = picked
+            self._update_sort_label()
+            self._render_report()
+
+        self.app.push_screen(SelectModal("Sort Metric", SORT_METRICS, self.options.sort_by), _after_sort)
 
     def action_refresh(self) -> None:
         self.start_analysis()
@@ -1418,10 +1753,20 @@ class StatsScreen(Screen[None]):
         except Exception as exc:
             self.app.notify(f"Plot failed: {exc}", severity="error")
 
+    def _resolve_save_dir(self) -> str:
+        raw = (self.options.save_dir or "").strip() or _default_save_dir()
+        path = os.path.expanduser(raw)
+        os.makedirs(path, exist_ok=True)
+        return path
+
     def action_save_plot(self) -> None:
         name = self.summary.repo_name if self.summary else Path(self.options.repo_path).name
-        out = self.options.save_plot_path or os.path.join(os.getcwd(), f"gitanalyzer_{name}.png")
         try:
+            save_dir = self._resolve_save_dir()
+            if self.options.save_plot_path:
+                out = self.options.save_plot_path if os.path.isabs(self.options.save_plot_path) else os.path.join(save_dir, self.options.save_plot_path)
+            else:
+                out = os.path.join(save_dir, f"gitanalyzer_{name}.png")
             _run_detached_cli(self.options, ["--save-plot", out])
             self.app.notify(f"Saving chart → {out}")
         except Exception as exc:
@@ -1433,8 +1778,8 @@ class StatsScreen(Screen[None]):
             return
         from .cli import repo_summary_to_dict
 
-        out = os.path.join(os.getcwd(), f"gitanalyzer_{self.summary.repo_name}.json")
         try:
+            out = os.path.join(self._resolve_save_dir(), f"gitanalyzer_{self.summary.repo_name}.json")
             with open(out, "w", encoding="utf-8") as f:
                 json.dump(repo_summary_to_dict(self.summary), f, indent=2)
             self.app.notify(f"Exported JSON → {out}")

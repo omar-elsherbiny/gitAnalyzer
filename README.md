@@ -1,167 +1,162 @@
-# ⚡ GitAnalyzer
+<div align="center">
 
-> A fast, polished local Git TUI & CLI tool that mirrors GitHub's Contributor Insights page for local and private repositories.
+# GitAnalyzer
 
-GitAnalyzer inspects any local Git repository folder and provides a breakdown of contributions, lines of code changed, surviving code ownership (via multi-threaded `git blame`), and GitHub-styled activity graphs.
+Local Git repo stats, code ownership, and contribution graphs in your terminal.
 
----
+![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB?style=flat-square&logo=python&logoColor=white) ![Git](https://img.shields.io/badge/Git-Required-F05032?style=flat-square&logo=git&logoColor=white)
 
-## Features
+</div>
 
-- **Interactive TUI (Textual + Rich)**: Terminal-native theme (`ansi-dark`, transparent background), live resize reflow, framed Slant banner, live folder preview, Git-highlighted folder browser with Connected Drives & `f` find, persistent Default Options vs isolated Analysis Options, rounded-card Rich report with foreground scroll fade, 3 grouped action boxes, `Ctrl+C` copy, and double `Ctrl+Q` quit.
-- **Total Commits**: Accurate commit count across the repository and per contributor.
-- **Contributor Distribution**: Visual percentage bars and commit counts for each contributor.
-- **Lines of Code Churn (+x / -y)**: Lines added, lines deleted, and net change per contributor.
-- **Current Code Ownership (HEAD)**: Surviving lines of code in the latest commit attributable to each author using parallelized `git blame`.
-- **Smart & .gitignore Filtering**: Automatically honors `.gitignore` rules and filters out binaries and vendor lockfiles (e.g. `package-lock.json`, minified JavaScript).
-- **Language Distribution Bar**: Exact GitHub-style colored breakdown bar with canonical language colors and percentages.
-- **Code Volume by Folder**: Compact VSCodeCounter-style breakdown of the biggest folders and their lines of code.
-- **Per-Contributor Timeline Charts**: Interactive Matplotlib visualization showing overall activity over time as well as individual contribution timelines for top contributors.
-- **Flexible Sorting & Exporting**: Sort by commits, additions, deletions, lines owned, net change, or export everything to JSON.
+![GitAnalyzer Home Screen](assets/home.jpeg)
 
----
+## What it does
 
-## Installation
+Point it at any local Git repo and it gives you the breakdown you'd normally open GitHub Insights for, except it runs locally on private, offline, or unpushed repos too.
 
-GitAnalyzer requires Python 3.9+ and three dependencies (`rich`, `textual`, `matplotlib`).
+It opens as an interactive TUI by default, or you can pass `--cli` for a plain one-shot report.
 
-### Run directly from this folder (no global command)
+- Browse folders and Git repos right from the Home screen, with a quick preview of recent commits and repo info
+- See commits, lines added/deleted, net change, and active dates per contributor
+- Calculate surviving lines at `HEAD` with multi-threaded `git blame` (or skip it with `--no-blame` on big repos)
+- View a language breakdown bar and line counts by folder
+- Open Matplotlib activity timelines, save charts as PNG/SVG/PDF, or export JSON
+- Respects `.gitignore` and skips binaries and lockfiles out of the box
+
+![GitAnalyzer Analysis Page](assets/analysis.jpeg)
+
+## Install
+
+You'll need **Python 3.9+** and **Git** installed.
+
+```bash
+git clone https://github.com/ZiedDev/gitAnalyzer.git
+cd gitAnalyzer
+```
+
+**Run from this folder** (no global install):
+
 ```bash
 pip install -r requirements.txt
-python analyzer.py [repo_path] [options]
+python analyzer.py
 ```
 
-*(Or skip straight to the optional global install below — `pip install -e .` installs both the dependencies and the `gitanalyzer` command in one step.)*
+**Or install globally** so you can run `gitanalyzer` from anywhere:
 
----
-
-## Quick Usage Examples
-
-### 1. Interactive Menu & Report (Default)
-```bash
-gitanalyzer                  # centered Home with live folder browser
-gitanalyzer .                # analyzes current repo directly
-gitanalyzer C:/path/to/repo  # analyzes a specific repo directly
-# or: python analyzer.py
-```
-
-Home controls:
-- `↑/↓`: Browse folders (Git repos highlighted in green with `[git]`, `▶ Analyze` row at top when inside a repo)
-- `Enter` / 2nd click: Analyze a Git repo or open a plain folder (`1st click` highlights)
-- `→`: Browse inside a folder (never triggers `Analyze` or `↑ ..`)
-- `←` / `Backspace`: Move to parent folder (opens **Connected Drives** at a Windows drive root)
-- `Shift+←` / `Shift+→`: Move back / forward through folder history
-- `~`: Jump to Home directory
-- `f`: Open inline **Find folder…** search (auto-hides when cleared; `Esc` cancels)
-- `a` / `p` / `o`: Analyze · Paste Path (live validated) · **Default Options** (saved to `~/.config/gitanalyzer/config.json` with restore-to-defaults)
-- `Esc`: Open Quit confirmation popup · `Ctrl+Q` (twice): Quit · `Ctrl+C`: Copy selected text (never quits)
-
-Stats report controls (grouped as **View** | **Export** | **Navigate**):
-- **View**: `o` Sort (session only) · `r` Refresh
-- **Export**: `p` Plot · `s` Save PNG · `j` JSON
-- **Navigate**: `f` **Analysis Options** (this run only) · `m` / `Esc` Home · `Ctrl+Q` (twice) Quit
-
-### 2. Static Rich CLI Report (Original Mode)
-```bash
-gitanalyzer --cli
-```
-
-### 3. Analyze a Specific Repository Path
-```bash
-gitanalyzer C:/path/to/my-repo
-# or static CLI: gitanalyzer C:/path/to/my-repo --cli
-```
-
-### 4. Open Interactive GitHub-Style Chart
-```bash
-gitanalyzer . -p
-# or: gitanalyzer . --plot
-```
-
-### 5. Export Chart to Image Without Opening Window
-```bash
-gitanalyzer . --save-plot contributions.png
-```
-
-### 6. Skip Specific Files or Folders
-```bash
-gitanalyzer . -i "tests/*" "docs/*" "*.min.js"
-```
-
-### 7. Sort by Current Surviving Code Lines (Ownership)
-```bash
-gitanalyzer . --sort lines
-```
-
-### 8. Filter by Date Range or Branch
-```bash
-gitanalyzer . --since "2024-01-01" --until "2024-12-31" -b main
-```
-
-### 9. Instant Blameless Mode (Fast on Huge Monorepos)
-```bash
-gitanalyzer . --no-blame
-```
-
-### 10. Machine-Readable JSON Output
-```bash
-gitanalyzer . --json
-```
-
----
-
-## Global Install, Run & Uninstall *(Optional)*
-
-You can run GitAnalyzer straight from this folder without installing it globally (`python analyzer.py`). If you'd like the `gitanalyzer` command available from any directory:
-
-### Install globally
 ```bash
 pip install -e .
 ```
-*(Editable install keeps the command in sync with this repo. Make sure your Python `Scripts` folder on Windows — or `~/.local/bin` on macOS/Linux — is on your `PATH`.)*
 
-### Run from anywhere
-```bash
-gitanalyzer                  # open Home menu
-gitanalyzer .                # analyze current repository
-gitanalyzer C:/path/to/repo  # analyze a specific repository
-gitanalyzer --cli            # static CLI report
-```
+> If `gitanalyzer` isn't found after installing, add Python's `Scripts` folder (Windows) or `~/.local/bin` (macOS/Linux) to your `PATH`.
 
 ### Update
+
 ```bash
+cd path/to/gitAnalyzer
 git pull
 ```
-*(Editable installs pick up code changes immediately. Only re-run `pip install -e .` if dependencies or `pyproject.toml` change.)*
+
+Since `pip install -e .` is an editable install, pulling updates takes effect right away. You only need to re-run `pip install -e .` (or `pip install -r requirements.txt`) if dependencies change.
 
 ### Uninstall
+
 ```bash
 pip uninstall gitanalyzer
 ```
-*(Optional: delete `~/.config/gitanalyzer/config.json` if you also want to clear saved Default Options.)*
 
----
+If you also want to remove saved settings:
+- **Windows:** delete `%USERPROFILE%\.config\gitanalyzer\config.json`
+- **macOS / Linux:** `rm -rf ~/.config/gitanalyzer`
 
-## CLI Options & Flags
+## Usage
+
+```bash
+gitanalyzer                       # Open the Home menu
+gitanalyzer .                     # Analyze the current repo
+gitanalyzer C:/path/to/repo       # Analyze a specific repo
+gitanalyzer --cli                 # Print the static report instead of the TUI
+```
+
+Handy flags:
+
+```bash
+gitanalyzer . -p                          # Open the contribution chart window
+gitanalyzer . --save-plot chart.png       # Save chart image without opening a window
+gitanalyzer . --sort lines                # Sort by surviving lines at HEAD
+gitanalyzer . --since "2024-01-01"        # Filter commits by date
+gitanalyzer . -i "tests/*" "docs/*"       # Ignore files or folders
+gitanalyzer . --no-blame                  # Fast mode (skip git blame)
+gitanalyzer . --json                      # Output JSON
+```
+
+## Controls & Flags
+
+<details>
+<summary><strong>Keyboard Controls (TUI)</strong></summary>
+
+### Home
+
+| Key | Action |
+| --- | --- |
+| `↑` / `↓` | Move through folders (`[git]` repos are highlighted in green) |
+| `Enter` / 2nd click | Analyze a Git repo or open a folder (`1st click` highlights) |
+| `→` | Browse inside the highlighted folder |
+| `←` / `Backspace` | Parent folder (shows **Connected Drives** at a Windows drive root) |
+| `Shift + ←` / `Shift + →` | Back / forward through folder history |
+| `~` | Jump to your home directory |
+| `f` / `Ctrl + F` | Find a folder (`↓` moves into results, `↑` at top or typing returns to search, `Ctrl+F` / `Esc` closes) |
+| `a` / `p` / `o` | Analyze · Paste path · Default Options |
+| `Tab` / `Shift + Tab` | Move focus between the list and buttons |
+| `Esc` | Quit confirmation popup |
+| `Ctrl + Q` (twice) | Quit |
+
+### Analysis Page
+
+| Group | Key | Action |
+| --- | --- | --- |
+| **View** | `o` | Open sort picker (this run only) |
+| **View** | `r` | Refresh |
+| **Export** | `p` | Open Matplotlib chart window |
+| **Export** | `s` | Save PNG (to your Save location, default `~/Downloads`) |
+| **Export** | `j` | Export JSON (to your Save location, default `~/Downloads`) |
+| **Navigate** | `f` | Open Analysis Options (this run only) |
+| **Navigate** | `m` / `Esc` | Back to Home |
+| **Navigate** | `Ctrl + Q` (twice) | Quit |
+
+### Options Menu
+
+| Key | Action |
+| --- | --- |
+| `←` / `→`, `Tab` / `Shift+Tab`, `1`–`4` | Switch tabs: **1 History**, **2 Files**, **3 Report**, **4 Save** *(Default Options on Home only)* |
+| `Enter` / 2nd click | Edit or toggle the highlighted option |
+| `r` (twice) | Restore defaults (factory defaults on Home, saved defaults on the Analysis page) |
+| `Esc` | Close |
+
+</details>
+
+<details>
+<summary><strong>All CLI Flags</strong></summary>
 
 | Flag | Short | Description |
-|------|-------|-------------|
-| `repo_path` | | Path to the Git repository (omit for TUI Home menu; default `.` in `--cli`) |
-| `--branch` | `-b` | Specific branch or commit ref to analyze (default: HEAD) |
-| `--since` | `-s` | Include commits after date or git revision (e.g. `2024-01-01`, `3 months ago`) |
-| `--until` | `-u` | Include commits before date or git revision |
-| `--ignore` | `-i` | Skip files or folders matching patterns (e.g. `-i 'tests/*' 'docs/' '*.min.js'`) |
-| `--no-gitignore` | | Do not ignore files in `.gitignore` (`.gitignore` is respected by default) |
-| `--tui` | | Force interactive full-screen TUI mode (default in TTY) |
-| `--cli` | | Print static Rich CLI report instead of launching TUI |
-| `--plot` | `-p` | Open interactive Matplotlib contribution chart window |
-| `--save-plot PATH` | | Export chart to an image file (PNG, SVG, PDF) |
-| `--sort METRIC` | | Sort table by: `commits`, `additions`, `deletions`, `lines`, `net`, `churn` |
-| `--top N` | | Limit contributor table to top N authors (default: all in TUI, 20 in `--cli`; 0 for all) |
-| `--by-email` | | Group contributors by email instead of author name |
-| `--no-blame` | | Skip blame line ownership analysis for instant speed |
-| `--all-files` | | Disable smart filtering and blame all tracked files |
-| `--ext .py .js` | `-e` | Only calculate line ownership for specified file extensions |
-| `--workers N` | `-w` | Number of worker threads for parallel blame (default: 16) |
-| `--json` | | Output report as structured JSON |
-| `--help` | `-h` | Show intuitive help guide with cheatsheet and exit |
+| --- | --- | --- |
+| `repo_path` | | Path to the repo (omit for Home screen; defaults to `.` in `--cli`) |
+| `--branch` | `-b` | Branch or commit ref to analyze (default: `HEAD`) |
+| `--since` | `-s` | Include commits after date or git ref (e.g. `2024-01-01`, `3 months ago`) |
+| `--until` | `-u` | Include commits before date or git ref |
+| `--ignore` | `-i` | Skip files or folders matching patterns |
+| `--no-gitignore` | | Ignore `.gitignore` rules |
+| `--ext` | `-e` | Only count ownership for specific extensions (e.g. `-e .py .ts`) |
+| `--all-files` | | Disable smart filtering and blame every tracked file |
+| `--no-blame` | | Skip `git blame` ownership analysis |
+| `--sort` | | Sort by `commits`, `additions`, `deletions`, `lines`, `net`, or `churn` |
+| `--top` | | Max contributors shown (all in TUI, `20` in `--cli`, `0` for all) |
+| `--by-email` | | Group contributors by email instead of name |
+| `--workers` | `-w` | Parallel blame threads (default: `16`) |
+| `--plot` | `-p` | Open interactive Matplotlib chart |
+| `--save-plot` | | Export chart image (PNG, SVG, PDF) |
+| `--json` | | Print JSON report |
+| `--tui` | | Force interactive TUI |
+| `--cli` | | Force static CLI report |
+| `--help` | `-h` | Show help and exit |
+
+</details>

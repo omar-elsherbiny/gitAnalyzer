@@ -226,6 +226,7 @@ class TestGitAnalyzer(unittest.TestCase):
             GitAnalyzerApp,
             HomeScreen,
             OptionsScreen,
+            SelectModal,
             StatsScreen,
             load_global_options,
         )
@@ -294,18 +295,18 @@ class TestGitAnalyzer(unittest.TestCase):
                 self.assertIsInstance(app.screen, OptionsScreen)
                 self.assertTrue(app.screen.is_global)
                 tc = app.screen.query_one("#opts-tabs", TabbedContent)
-                self.assertEqual(tc.active, "tab-filters")
+                self.assertEqual(tc.active, "tab-history")
                 await pilot.press("right")
                 await pilot.pause()
-                self.assertEqual(tc.active, "tab-speed")
+                self.assertEqual(tc.active, "tab-files")
                 await pilot.press("enter")  # toggle respect_gitignore -> False
                 await pilot.pause()
                 await pilot.press("right")
                 await pilot.pause()
-                self.assertEqual(tc.active, "tab-output")
+                self.assertEqual(tc.active, "tab-report")
                 await pilot.press("left")
                 await pilot.pause()
-                self.assertEqual(tc.active, "tab-speed")
+                self.assertEqual(tc.active, "tab-files")
                 await pilot.press("escape")
                 await pilot.pause()
                 self.assertFalse(app.global_options.respect_gitignore)
@@ -323,9 +324,13 @@ class TestGitAnalyzer(unittest.TestCase):
                 await pilot.pause()
                 self.assertTrue(app.screen.has_class("stacked"))
 
-                # Session sort & session option changes must NOT alter global options
+                # Session sort (via SelectModal) & session option changes must NOT alter global options
                 await pilot.press("o")
                 await pilot.pause()
+                self.assertIsInstance(app.screen, SelectModal)
+                await pilot.press("down", "enter")
+                await pilot.pause()
+                self.assertIsInstance(app.screen, StatsScreen)
                 self.assertEqual(app.screen.options.sort_by, "lines")
                 self.assertEqual(app.global_options.sort_by, "commits")
 

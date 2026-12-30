@@ -30,12 +30,21 @@ def render_mini_bar(ratio: float, width: int = 10, fill_char: str = "█", empty
     return f"{fill_char * filled_len}{empty_char * empty_len}"
 
 
-def build_header_panel(summary: RepoSummary, filter_desc: Optional[str] = None) -> Panel:
-    """Build top-level repository header panel."""
-    head_info = f"[cyan]{summary.head_hash}[/cyan]" if summary.head_hash else "None"
+def build_header_panel(summary: RepoSummary, filter_desc: Optional[str] = None, width: int = 120) -> Panel:
+    """Build top-level repository overview panel with balanced repo info and metadata."""
+    left = Text()
+    left.append(summary.repo_name, style="bold cyan")
+    left.append(f"\n{summary.repo_path}\n", style="dim")
+    left.append("● ", style="dim")
+    if summary.head_hash:
+        left.append(summary.head_hash, style="cyan")
+    else:
+        left.append("none", style="dim")
     if summary.head_message:
-        msg = summary.head_message[:60] + ("..." if len(summary.head_message) > 60 else "")
-        head_info += f" — [white]{msg}[/white]"
+        max_msg = max(24, min(58, width - 48))
+        msg = summary.head_message[:max_msg] + ("…" if len(summary.head_message) > max_msg else "")
+        left.append(" — ", style="dim")
+        left.append(msg)
 
     date_range_str = "All time"
     if summary.first_commit_date and summary.last_commit_date:
@@ -44,21 +53,38 @@ def build_header_panel(summary: RepoSummary, filter_desc: Optional[str] = None) 
         date_range_str = f"{d1} → {d2}"
 
     blame_status = (
-        "[yellow]Skipped (--no-blame)[/yellow]"
+        "[yellow]Skipped (no-blame)[/yellow]"
         if summary.blame_skipped
-        else f"[green]{summary.blamed_files_count}[/green] / {summary.total_files_count} files"
+        else f"[green]{summary.blamed_files_count}[/green] [dim]of {summary.total_files_count} files[/dim]"
     )
 
-    content = (
-        f"[bold]Repository:[/bold] [bold cyan]{summary.repo_name}[/bold cyan]  [dim]({summary.repo_path})[/dim]\n"
-        f"[bold]Branch/Ref:[/bold] [green]{summary.current_branch}[/green]  [dim]│[/dim]  [bold]Latest:[/bold] {head_info}\n"
-        f"[bold]Date Span:[/bold]  {date_range_str}  [dim]│[/dim]  [bold]Files:[/bold] {blame_status}"
-    )
-    if filter_desc:
-        content += f"\n[bold yellow]Filters:[/bold yellow]    {filter_desc}"
+    if width >= 82:
+        meta = Table.grid(padding=(0, 2))
+        meta.add_column(justify="right", style="dim", no_wrap=True)
+        meta.add_column(justify="left", no_wrap=True)
+        meta.add_row("Branch", Text(summary.current_branch, style="bold green"))
+        meta.add_row("Dates", date_range_str)
+        meta.add_row("Analyzed", blame_status)
+
+        grid = Table.grid(expand=True, padding=(0, 2))
+        grid.add_column(justify="left", ratio=1)
+        grid.add_column(justify="right", no_wrap=True)
+        grid.add_row(left, meta)
+        body = grid
+    else:
+        meta_narrow = Text()
+        meta_narrow.append("\nBranch: ", style="bold")
+        meta_narrow.append(summary.current_branch, style="green")
+        meta_narrow.append("  │  ", style="dim")
+        meta_narrow.append("Analyzed: ", style="bold")
+        meta_narrow.append_text(Text.from_markup(blame_status))
+        meta_narrow.append("\nDates:  ", style="bold")
+        meta_narrow.append(date_range_str)
+        left.append_text(meta_narrow)
+        body = left
 
     return Panel(
-        content,
+        body,
         title="[bold magenta]⚡ GitAnalyzer • Repository Overview[/bold magenta]",
         title_align="left",
         border_style="cyan",
@@ -175,7 +201,7 @@ def build_language_distribution(summary: RepoSummary, bar_width: int = 55) -> Op
         title_align="left",
         border_style="bright_black",
         box=box.ROUNDED,
-        padding=(0, 2),
+        padding=(1, 2),
     )
 
 
@@ -186,6 +212,7 @@ def build_folder_distribution(summary: RepoSummary, max_folders: int = 6) -> Opt
 
     table = Table(
         title="[bold cyan]📂 Code Volume by Folder[/bold cyan]",
+        title_style="not italic",
         title_justify="left",
         header_style="bold cyan",
         border_style="bright_black",
@@ -252,6 +279,7 @@ def build_contributors_table(
     compact = width < 90
     table = Table(
         title="[bold cyan]👤 Contributor Breakdown & Code Ownership[/bold cyan]",
+        title_style="not italic",
         title_justify="left",
         header_style="bold cyan",
         border_style="bright_black",
@@ -348,7 +376,7 @@ def build_report(
 ) -> Group:
     """Build the entire report as one cohesive rounded-card Rich renderable."""
     parts = [
-        build_header_panel(summary, filter_desc),
+        build_header_panel(summary, filter_desc, width=width),
         Text(""),
         build_summary_cards(summary, width),
         Text(""),
@@ -366,7 +394,7 @@ def build_report(
 
 def print_header(summary: RepoSummary, filter_desc: Optional[str] = None):
     """Print top-level repository header panel."""
-    console.print(build_header_panel(summary, filter_desc))
+    console.print(build_header_panel(summary, filter_desc, width=console.size.width))
 
 
 def print_summary_cards(summary: RepoSummary):

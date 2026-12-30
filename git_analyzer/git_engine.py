@@ -193,7 +193,7 @@ def is_repo_empty(repo_path: str) -> bool:
 def get_head_commit_info(repo_path: str, branch: str = "HEAD") -> Tuple[str, str, str, Optional[datetime]]:
     """Retrieve hash, message, author, and datetime of the target commit/branch."""
     res = run_git_command(
-        ["log", "-1", branch, "--format=%h|%s|%an|%aI"],
+        ["log", "-1", branch, "--format=%h|%s|%an|%aI", "--"],
         cwd=repo_path
     )
     if res.returncode != 0 or not res.stdout.strip():
@@ -423,6 +423,7 @@ def parse_commit_history(
         cmd.append(f"--since={since}")
     if until:
         cmd.append(f"--until={until}")
+    cmd.append("--")
 
     res = run_git_command(cmd, cwd=repo_path)
     if res.returncode != 0:

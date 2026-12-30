@@ -195,6 +195,17 @@ class TestGitAnalyzer(unittest.TestCase):
         self.assertEqual(summary.total_commits, 1)
         self.assertEqual(summary.total_current_lines, 1)
 
+    def test_branch_name_matches_directory_name(self):
+        self._run_git(["checkout", "-B", "main"])
+        self._create_and_commit("main/entry.py", "a = 1\nb = 2\n", "Alice", "alice@test.com", "Add entry in branch-named dir")
+
+        summary = analyze_repository(self.repo_dir)
+        self.assertEqual(summary.total_commits, 1)
+        self.assertEqual(summary.total_additions, 2)
+        self.assertEqual(summary.total_deletions, 0)
+        self.assertEqual(summary.head_message, "Add entry in branch-named dir")
+        self.assertTrue(bool(summary.head_hash))
+
     def test_folder_and_language_breakdowns(self):
         self._create_and_commit("src/core/main.py", "def run():\n    print('hello')\n", "Alice", "a@test.com", "add py")
         self._create_and_commit("src/utils/helpers.ts", "export const add = (a: number) => a + 1;\n", "Alice", "a@test.com", "add ts")

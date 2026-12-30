@@ -281,11 +281,11 @@ def main(args=None):
         and sys.stdin.isatty()
     )
     if use_tui:
-        from .tui import _clone_options, load_global_options, run_tui
+        from .tui import clone_options, load_global_options, run_tui
 
         raw_args = list(args) if args is not None else sys.argv[1:]
         global_opts = load_global_options(parsed.repo_path or ".")
-        session_opts = _clone_options(global_opts, repo_path=parsed.repo_path or ".")
+        session_opts = clone_options(global_opts, repo_path=parsed.repo_path or ".")
         if parsed.branch is not None:
             session_opts.branch = parsed.branch
         if parsed.since is not None:
